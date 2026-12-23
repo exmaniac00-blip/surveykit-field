@@ -1,10 +1,11 @@
 {
   "name": "surveykit-field",
-  "version": "4.3.0",
+  "version": "4.3.1",
   "private": true,
   "description": "Offline-first phone field book for SurveyKit (traverse, levelling, GNSS, photos), syncing with the SurveyKit desktop app.",
   "type": "module",
   "scripts": {
+    "test": "node test/field.test.mjs",
     "build:www": "node scripts/build-www.mjs",
     "icons": "python3 scripts/make-icons.py",
     "sync": "npm run build:www && cap sync",

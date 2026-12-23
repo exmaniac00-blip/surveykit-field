@@ -4,13 +4,13 @@ import * as C from './calc.js';
 import * as N from './naming.js';
 import { exportZip, importZip, bytesToB64, uuid } from './projzip.js';
 import { openStore } from './store.js';
-import { newSession, normalise, newObsRow, newGnssRow, newLevelRow, stationsOf } from './session.js';
+import { newSession, normalise, newObsRow, newGnssRow, newLevelRow, stationsOf, closeTraverseRows, obsRowAfter } from './session.js';
 import * as SY from './sync.js';
 import { DriveAdapter } from './drive.js';
 import * as GIS from './gis.js';
 import { isNative, nativePhoto, nativePosition, prepareNativeShell, shareOrSaveZip } from './native.js';
 
-export const VERSION = '4.3.0';
+export const VERSION = '4.3.1';
 const STEPS = ['Job', 'Gear', 'Ref', 'Obs', 'Photos', 'Check'];   // short – they share one row on a phone
 const $ = (s) => document.querySelector(s);
 const st = { view: 'list', step: 1, rec: null, obsTab: 'traverse', editIdx: null, checks: null, syncMsg: '', busy: false, photoStation: '' };
@@ -39,6 +39,7 @@ const S = () => st.rec.session;
 // --------------------------------------------------------------------------------------------- persistence
 let saveTimer = null;
 function changed(rerender = false) {
+  if (!st.rec) return;   // a late input event can arrive after the project was closed
   SY.touch(S());
   st.rec.dirty = true;
   st.rec.updated_at = new Date().toISOString();
@@ -117,7 +118,8 @@ function viewList() {
         h('b', {}, (r.session.sync || {}).project || N.tryFolderName(P, [])[0]), h('div', { class: 'meta' }, `${P.title || 'Untitled'} · ${P.client || ''} · ${P.date || ''}`),
         h('div', { class: 'meta' }, r.dirty ? '● changes not synced' : `synced rev ${(r.session.sync || {}).rev || 0}`),
         h('div', { class: 'row' }, h('button', { class: 'pri', onclick: () => openProject(r.id) }, 'Open'),
-          h('button', { onclick: () => download(r) }, '⬇ Zip'))));
+          h('button', { onclick: () => download(r) }, '⬇ Zip'),
+          h('button', { class: 'bad', onclick: () => deleteProject(r) }, 'Delete'))));
     }
   });
   out.push(list, h('h3', {}, 'Open a project zip'),
@@ -270,7 +272,7 @@ function obsTraverse() {
   if (st.editIdx !== null && rows[st.editIdx]) out.push(rowEditor(rows, st.editIdx, fields, `Row ${st.editIdx + 1}`, () => { st.editIdx = null; render(); }));
   out.push(...listRows(rows, (r, i) => [h('b', {}, `${i + 1}. ${r.station || '?'}`), h('span', {}, `  ${r.bs || '–'} → ${r.fs || '–'}`),
     h('div', { class: 'meta' }, `${mode === 'angles' ? 'angle ' + (r.h_angle || '—') : 'brg ' + (r.bearing || '—')} · ${r.distance || '—'} m ${r.dist_type || 'H'} · HI ${r.hi || '—'} HT ${r.ht || '—'}`)],
-  () => { const r = newObsRow(rows[rows.length - 1], options.obs_columns); if (!rows.length && s.traverse.start_station) r.station = s.traverse.start_station; rows.push(r); st.editIdx = rows.length - 1; changed(true); }));
+  () => { const r = obsRowAfter(rows[rows.length - 1], options.obs_columns, s.traverse.kind, s.traverse.start_station); if (!rows.length && s.traverse.start_station) r.station = s.traverse.start_station; rows.push(r); if (s.traverse.kind === 'closed') closeTraverseRows(rows, s.traverse.start_station); st.editIdx = rows.length - 1; changed(true); }));
   out.push(h('p', { class: 'hint' }, 'New rows copy HI, HT, distance type and code from the previous row and guess the next station.'));
   return out;
 }
@@ -525,6 +527,13 @@ async function newProject() {
   const rec = { id: uuid(), session: s, dirty: true, updated_at: new Date().toISOString() };
   await store.putProject(rec);
   openProject(rec.id);
+}
+async function deleteProject(rec) {
+  const name = (rec.session.sync || {}).project || N.tryFolderName(rec.session.project, [])[0];
+  if (!confirm(`Delete ${name} from this phone? This does not delete the copy on Drive.`)) return;
+  await store.deleteProject(rec.id);
+  if (st.rec && st.rec.id === rec.id) { st.rec = null; st.view = 'list'; }
+  render();
 }
 async function openProject(id) {
   st.rec = await store.getProject(id);
