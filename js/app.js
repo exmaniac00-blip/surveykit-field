@@ -8,8 +8,9 @@ import { newSession, normalise, newObsRow, newGnssRow, newLevelRow, stationsOf }
 import * as SY from './sync.js';
 import { DriveAdapter } from './drive.js';
 import * as GIS from './gis.js';
+import { isNative, nativePhoto, nativePosition, prepareNativeShell, shareOrSaveZip } from './native.js';
 
-export const VERSION = '4.1.0';
+export const VERSION = '4.3.0';
 const STEPS = ['Job', 'Gear', 'Ref', 'Obs', 'Photos', 'Check'];   // short – they share one row on a phone
 const $ = (s) => document.querySelector(s);
 const st = { view: 'list', step: 1, rec: null, obsTab: 'traverse', editIdx: null, checks: null, syncMsg: '', busy: false, photoStation: '' };
@@ -124,7 +125,7 @@ function viewList() {
     h('input', { type: 'file', accept: '.zip,application/zip', 'aria-label': 'Open project zip', onchange: openZipFile }),
     h('h3', {}, 'From Google Drive'),
     driveList(),
-    h('p', { class: 'hint' }, 'Field Mode works fully offline. Install it: browser menu → "Add to Home screen".'));
+    h('p', { class: 'hint' }, isNative() ? 'Field Mode works fully offline. Projects stay on this phone until you sync or share a zip.' : 'Field Mode works fully offline. Install it: browser menu → "Add to Home screen".'));
   return out;
 }
 
@@ -298,14 +299,19 @@ function obsGnss() {
     () => { rows.push(newGnssRow(rows[rows.length - 1], options.gnss_columns)); st.editIdx = rows.length - 1; changed(true); }));
   return out;
 }
+function applyGps(r, p) {
+  r.lat = p.coords.latitude.toFixed(8); r.lon = p.coords.longitude.toFixed(8);
+  if (p.coords.altitude !== null) r.height = p.coords.altitude.toFixed(2);
+  r.solution = 'Autonomous'; r.rms_h = (p.coords.accuracy || 0).toFixed(2); r.notes = (r.notes ? r.notes + '; ' : '') + 'phone GPS (approx.)';
+  changed(true); toast('Phone GPS position added (approximate – metres)');
+}
 function fillGps(r) {
+  if (isNative()) {
+    nativePosition().then((p) => applyGps(r, p)).catch((e) => toast('GPS: ' + (e.message || e)));
+    return;
+  }
   if (!navigator.geolocation) return toast('No GPS on this device');
-  navigator.geolocation.getCurrentPosition((p) => {
-    r.lat = p.coords.latitude.toFixed(8); r.lon = p.coords.longitude.toFixed(8);
-    if (p.coords.altitude !== null) r.height = p.coords.altitude.toFixed(2);
-    r.solution = 'Autonomous'; r.rms_h = (p.coords.accuracy || 0).toFixed(2); r.notes = (r.notes ? r.notes + '; ' : '') + 'phone GPS (approx.)';
-    changed(true); toast('Phone GPS position added (approximate – metres)');
-  }, (e) => toast('GPS: ' + e.message), { enableHighAccuracy: true, timeout: 20000 });
+  navigator.geolocation.getCurrentPosition((p) => applyGps(r, p), (e) => toast('GPS: ' + e.message), { enableHighAccuracy: true, timeout: 20000 });
 }
 
 // ---- step 5
@@ -326,10 +332,17 @@ function step5() {
   return [h('h2', {}, '5 · Photo verification'),
     ids.length ? select('Station / point', st, 'photoStation', ids.map((x) => [x, `${x}${(s.photos[x] || []).length ? ` (${s.photos[x].length})` : ''}`]), { rerender: true }) : h('p', { class: 'big' }, 'Add observations first (step 4).'),
     ids.length ? [select('Photo type', meta, 'type', options.photo_types.map((t) => [t, t])), field('Caption', meta, 'caption'),
-      h('label', { class: 'pri', style: 'display:block' }, h('span', { class: 'big' }, '📷 Take / choose photo'),
-        h('input', { type: 'file', accept: 'image/*', capture: 'environment', multiple: true, 'aria-label': 'Take photo', onchange: (e) => addPhotos(e.target.files, meta) }))] : null,
+      isNative() ? h('div', { class: 'row' },
+        h('button', { class: 'pri', onclick: () => takeNative('camera', meta) }, '📷 Take photo'),
+        h('button', { onclick: () => takeNative('gallery', meta) }, '🖼 Choose photo'))
+        : h('label', { class: 'pri', style: 'display:block' }, h('span', { class: 'big' }, '📷 Take / choose photo'),
+          h('input', { type: 'file', accept: 'image/*', capture: 'environment', multiple: true, 'aria-label': 'Take photo', onchange: (e) => addPhotos(e.target.files, meta) }))] : null,
     grid,
     missing.length ? h('p', { class: 'hint' }, `No photos yet: ${missing.join(', ')}`) : ids.length ? h('p', { class: 'okc' }, 'Every station has a photo ✓') : null];
+}
+async function takeNative(source, meta) {
+  try { await addPhotos([await nativePhoto(source)], meta); }
+  catch (e) { if (!/cancel/i.test(String(e && e.message || e))) toast('Photo failed: ' + (e.message || e)); }
 }
 async function addPhotos(files, meta) {
   for (const f of files) {
@@ -531,12 +544,22 @@ async function openZipFile(e) {
   } catch (err) { toast(err.message, 5000); }
 }
 function saveBytes(name, bytes) {
+  if (isNative()) {
+    shareOrSaveZip(name.endsWith('.zip') ? name : `${name}.zip`, bytes).catch((e) => {
+      if (!/cancel/i.test(String(e && e.message || e))) toast('Share failed: ' + (e.message || e), 5000);
+    });
+    return;
+  }
   const a = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/zip' })), download: name });
   document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 async function download(rec) {
   const name = (rec.session.sync || {}).project || N.tryFolderName(rec.session.project, [])[0];
   const bytes = exportZip(rec.session);
+  if (isNative()) {
+    try { await shareOrSaveZip(`${name}.zip`, bytes); return; }
+    catch (e) { if (/cancel/i.test(String(e && e.message || e))) return; toast('Share failed: ' + (e.message || e), 5000); return; }
+  }
   const file = typeof File === 'function' ? new File([bytes], `${name}.zip`, { type: 'application/zip' }) : null;
   if (file && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); return; } catch { /* fall back */ } }
   saveBytes(`${name}.zip`, bytes);
@@ -553,8 +576,13 @@ async function boot() {
   addEventListener('online', () => { header(); autoSync(); });
   addEventListener('offline', header);
   setInterval(autoSync, 60000);
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!isNative() && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  await prepareNativeShell({ onBack: () => {
+    if (st.view === 'project' && st.step > 1) return go(st.step - 1);
+    if (st.view !== 'list') { st.view = 'list'; st.rec = null; render(); return; }
+    globalThis.Capacitor?.Plugins?.App?.exitApp();
+  } });
   render();
   globalThis.SK = { st, store, C, N, SY, syncRecord, newProject, version: VERSION };
   addEventListener("unhandledrejection", (e) => { console.error(e.reason); toast("Error: " + (e.reason && e.reason.message || e.reason), 6000); });   // for debugging / browser QA

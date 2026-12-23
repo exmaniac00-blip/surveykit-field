@@ -1,5 +1,8 @@
-// Google Identity Services token model (browser only). Loads https://accounts.google.com/gsi/client on demand,
-// asks for drive.file, keeps the short-lived access token in memory (+ sessionStorage) – no refresh token.
+// Google Identity Services token model (browser). Native Android / iOS use Google Sign-In instead,
+// because the GIS popup flow does not run inside a WebView. Both paths ask for drive.file and keep
+// the short-lived access token in memory (+ sessionStorage) – no refresh token.
+import { isNative, nativeGoogleConnect, nativeGoogleSignOut } from './native.js';
+
 export const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 let tokenClient = null, token = null, expires = 0;
 
@@ -20,6 +23,12 @@ export function hasToken() {
 }
 export async function connect(clientId, interactive = true) {
   if (!clientId) throw new Error('Enter your OAuth Web client ID in Settings first (docs/google_drive_setup.md).');
+  if (isNative()) {
+    token = await nativeGoogleConnect(clientId, interactive);
+    expires = Date.now() + 3600 * 1000;
+    try { sessionStorage.setItem('sk_tok', JSON.stringify({ tok: token, exp: expires })); } catch { /* ignore */ }
+    return token;
+  }
   await loadScript();
   return new Promise((res, rej) => {
     tokenClient = google.accounts.oauth2.initTokenClient({
@@ -36,7 +45,8 @@ export async function connect(clientId, interactive = true) {
   });
 }
 export function signOut() {
-  if (token && globalThis.google) google.accounts.oauth2.revoke(token, () => {});
+  if (isNative()) nativeGoogleSignOut();
+  else if (token && globalThis.google) google.accounts.oauth2.revoke(token, () => {});
   token = null; expires = 0;
   try { sessionStorage.removeItem('sk_tok'); } catch { /* ignore */ }
 }
