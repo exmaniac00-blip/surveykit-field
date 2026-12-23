@@ -63,6 +63,24 @@ export function newObsRow(prev, columns) {
   } else { r.station = 'A'; r.fs = 'B'; r.dist_type = 'H'; }
   return r;
 }
+// If the previous row already foresights the start station, the next occupied station is the one after it.
+export function obsRowAfter(prev, columns, kind, startStation) {
+  if (prev && kind === 'closed') {
+    const start = String(startStation || 'A').trim() || 'A';
+    if (String(prev.fs || '').trim() === start) prev = { ...prev, fs: nextId(prev.station) };
+  }
+  return newObsRow(prev, columns);
+}
+// Closed loops: the newest row foresights the start station, and the previous row points at the new one.
+export function closeTraverseRows(rows, startStation) {
+  if (rows.length < 2) return rows;
+  const start = String(startStation || rows[0].station || 'A').trim() || 'A';
+  const prev = rows[rows.length - 2], last = rows[rows.length - 1];
+  prev.fs = last.station;
+  last.fs = start;
+  if (!last.bs) last.bs = prev.station;
+  return rows;
+}
 export function newGnssRow(prev, columns) {
   const r = Object.fromEntries(columns.map((c) => [c, '']));
   if (prev) { for (const k of STICKY.gnss) r[k] = prev[k] ?? ''; r.id = nextId(prev.id); } else { r.id = 'GPS01'; r.solution = 'Fixed'; }
